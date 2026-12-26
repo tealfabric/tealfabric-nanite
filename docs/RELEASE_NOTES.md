@@ -1,46 +1,41 @@
-# Tealfabric Nanite v0.1.0
+# Tealfabric Nanite v0.2.0
 
-**First production release** — 10 November 2026
+**Installer and Alpine operations release** — 26 December 2026
 
-Tealfabric Nanite is a tenant-installed Node.js 26 process that opens an **outbound-only** WebSocket to Tealfabric and forwards prepared HTTP calls to private endpoints on the tenant network. Integrations, ProcessFlow, and agents keep calling the same way they do for a public URL; the Nanite does not introduce a new tool surface.
+Tealfabric Nanite is a tenant-installed Node.js 26 process that opens an **outbound-only** WebSocket to Tealfabric and forwards prepared HTTP calls to private endpoints on the tenant network. This release focuses on more reliable host setup and day-2 operations on Alpine Linux. The forwarding behavior, session contract, security model, and install shapes are unchanged.
 
 ## Highlights
 
-- **Outbound control channel** — TLS WebSocket to Tealfabric on port 443; no inbound ports required for the control path
-- **Enrollment and resume** — one-time enrollment token on first connect; bearer secret persisted for later sessions; platform-driven credential renewal
-- **Allowlist enforcement** — destinations edited only in Tealfabric; cached and enforced locally (scheme, host, port); default deny; no redirects followed
-- **Prepared call forwarding** — HTTP/HTTPS dial with status, headers, and body returned in one envelope; hop-by-hop headers stripped; concurrent dials capped by `max_in_flight` (default 4, max 16)
-- **Active / standby** — a second authenticated session can sit standby and take over when Tealfabric promotes it
-- **Local health** — JSON health on `127.0.0.1` (default port 8787)
-- **Logging** — JSON on stdout and optional syslog; secrets and endpoint bodies omitted
-- **TLS options** — public roots, corporate CA bundle, or optional SPKI pin (pin and CA bundle are mutually exclusive)
-- **Proxy support** — control-channel proxy (`HTTPS_PROXY` / `HTTP_PROXY`) and optional endpoint proxy
+- **Starts after a host reboot** — the installer enables a container boot service instead of relying on `--restart=always` alone. On OpenRC it installs `/etc/init.d/<container>` and adds it to the default runlevel. Podman now starts the Nanite container after reboot, and a clean shutdown uses `SIGTERM` so the process can finish in-flight calls and send `goodbye`. On systemd it installs and enables the equivalent unit.
+- **Docker is enabled for boot start** — on OpenRC hosts using Docker, the installer enables the Docker daemon so `--restart=always` takes effect after reboot. On systemd it enables `docker.service`.
+- **NTP on Alpine hosts** — `install.sh` installs and enables `chrony` before starting the Nanite, configures `cdn.tealfabric.io` as the NTP server (`TF_NANITE_NTP_SERVER` overrides it), and runs `chronyc makestep`. Fresh Alpine VMs no longer fail enrollment with `clock_skew` because their clock starts behind.
+- **CDN install command in the README** — the pre-built image install flow is now the first thing operators see.
 
-## Install shapes
+## Install from the CDN
 
-| Shape | When to use |
-|-------|-------------|
-| **Container** (`install.sh` + Docker or Podman) | Site already runs containers; updates via image tags / CDN `release.json` |
-| **Alpine appliance** (OpenRC + `apk`) | Dedicated Alpine host with idle-gated weekly upgrades |
+```sh
+export TF_NANITE_ENROLLMENT_TOKEN='paste-once'
+curl -fsSL https://cdn.tealfabric.io/nanite/install.sh | sh -
+```
 
-Installer: `https://cdn.tealfabric.io/nanite/install.sh`  
-Default session URL: `wss://tealfabric.io/api/v1/nanites/session`
+The installer reads `latest/release.json`, downloads the `tealfabric-nanite-linux-<arch>.tar.gz` archive for `amd64` or `arm64`, verifies `SHA256SUMS`, loads the image, starts the container, and enables boot start. Pin a release with `TF_NANITE_CHANNEL=0.2.0`.
 
-Recommended dedicated host: **1 vCPU, 1–2 GiB RAM, 8 GiB disk**, Alpine in sys mode on a persistent disk.
+## Upgrade
 
-## Security (first release)
+- **Existing container installs** — re-run `install.sh` on the host. The state directory `/var/lib/tealfabric-nanite` is preserved. The new boot service and NTP setup are applied during the re-run.
+- **Existing Alpine appliance installs** — update with `apk upgrade` as usual. The weekly idle-gated upgrade job continues to defer while a call is in flight and restarts Nanite when `tealfabric-nanite` or Node changed.
 
-- Outbound-only control path; health bound to localhost
-- Bearer and identity files mode `0600` in a `0700` state directory
-- Endpoint credentials exist only in memory for the duration of a call
-- Allowlist is the destination control plane; revoke in Tealfabric ends the bearer; `revoke-local` wipes host state
+## Security and compatibility
+
+The outbound-only control path, allowlist enforcement, state-directory permissions, TLS trust options, and session contract from v0.1.0 remain unchanged.
 
 ## Requirements
 
-- Node.js **≥ 26** (image / appliance packages include the runtime)
+- Node.js **≥ 26** (image and appliance packages include the runtime)
 - Outbound TCP **443** to Tealfabric
 - LAN reachability to allowlisted private HTTP endpoints
+- NTP access for hosts that need clock correction (Alpine installer configures `chronyd`)
 
 ## Documentation
 
-Operator and security guides live under [`docs/`](README.md): install, configuration, operations, security, architecture, session contract, Alpine appliance, and troubleshooting.
+Updated [Install](02_install.md) and [Troubleshooting](10_troubleshooting.md) guides describe boot start, NTP setup, and `clock_skew` recovery. All operator and security guides live under [`docs/`](README.md).

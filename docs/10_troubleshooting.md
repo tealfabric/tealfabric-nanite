@@ -10,7 +10,7 @@
 | `nanite.enrollment_failed` with `unauthorized`, platform reason `nanite_missing` | The node is still sending a stored bearer for a Nanite id this platform does not have. Start it with a new `TF_NANITE_ENROLLMENT_TOKEN` from the Nanite that exists in the console. The hello must use `enrollment_token` and an empty `nanite_id`. |
 | `nanite.enrollment_failed` with `expired` | Token older than 15 minutes or already used. Issue a new token in Tealfabric. |
 | `unauthorized` / `revoked` | Wrong token, wrong Nanite, or console revoke. |
-| `clock_skew` | Host clock off by more than 60 seconds from Tealfabric. Sync NTP. |
+| `clock_skew` | Host clock off by more than 60 seconds from Tealfabric. Check `chronyc tracking`; on Alpine run `rc-service chronyd start` and `chronyc makestep`. Re-run `install.sh` to install and enable `chrony` if it is absent. |
 | `unsupported_protocol` | Client protocol version is not accepted. Upgrade the Nanite package/image. |
 | Pin and CA both set | Remove `TF_NANITE_CA_BUNDLE` or rebuild without `NANITE_SPKI_SHA256`. |
 

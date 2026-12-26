@@ -15,6 +15,7 @@
 #     (default: latest semver from CDN latest/release.json)
 #   TF_NANITE_CHANNEL / --channel  (optional pin: 0.1.0 | nightly-build | …)
 #   TF_NANITE_RUNTIME       podman | docker (default: podman if on PATH, else docker)
+#   TF_NANITE_NTP_SERVER    NTP server for Alpine hosts (default: cdn.tealfabric.io)
 #   curl … | sh -s -- --image REGISTRY/tealfabric-nanite:TAG
 #   [--ca-file PEM] [--state-dir DIR] [--name NAME]
 #
@@ -34,6 +35,7 @@ RUN_TAG=${TF_NANITE_IMAGE_TAG:-}
 # Empty channel → resolve the latest published release (CDN nanite/latest/).
 CHANNEL=${TF_NANITE_CHANNEL:-}
 TF_NANITE_PLATFORM_URL=${TF_NANITE_PLATFORM_URL:-wss://tealfabric.io/api/v1/nanites/session}
+TF_NANITE_NTP_SERVER=${TF_NANITE_NTP_SERVER:-cdn.tealfabric.io}
 export TF_NANITE_PLATFORM_URL
 
 while [ $# -gt 0 ]; do
@@ -154,17 +156,17 @@ fi
 # alone then fails with missing so:libglib… because deps must come from matching
 # online *main* + *community* for the same vX.Y.
 ensure_alpine_apk_repos() {
-  repos=/etc/apk/repositories
+  repos=${TF_NANITE_APK_REPOS:-/etc/apk/repositories}
   if [ ! -f "$repos" ]; then
     echo "Alpine apk repositories file missing: $repos" >&2
     exit 1
   fi
-  if [ ! -f /etc/alpine-release ]; then
+  if [ ! -f "${TF_NANITE_ALPINE_RELEASE:-/etc/alpine-release}" ]; then
     echo "Alpine release file missing: /etc/alpine-release" >&2
     exit 1
   fi
 
-  version=$(cut -d. -f1,2 /etc/alpine-release)
+  version=$(cut -d. -f1,2 "${TF_NANITE_ALPINE_RELEASE:-/etc/alpine-release}")
   mirror_base=${TF_NANITE_ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}
   main_url="${mirror_base}/v${version}/main"
   community_url="${mirror_base}/v${version}/community"
@@ -291,6 +293,61 @@ if [ -f /etc/alpine-release ] && [ "$runtime" = podman ] && ! command -v iptable
   ensure_alpine_apk_repos
   apk add --no-cache iptables ip6tables
 fi
+
+# Alpine images include no NTP client. Without one the clock starts behind and
+# enrollment fails with clock_skew. Install chrony and start it before Nanite.
+install_alpine_ntp() {
+  [ -f "${TF_NANITE_ALPINE_RELEASE:-/etc/alpine-release}" ] || return 0
+  if [ "${TF_NANITE_INSTALL_DRY_RUN:-}" = "1" ]; then
+    printf '%s\n' "apk add chrony (NTP server: ${TF_NANITE_NTP_SERVER})"
+    printf '%s\n' "rc-update add chronyd default"
+    return 0
+  fi
+  ensure_alpine_apk_repos
+  apk add --no-cache chrony
+  chrony_conf=${TF_NANITE_CHRONY_CONF:-/etc/chrony/chrony.conf}
+  if [ -f "$chrony_conf" ]; then
+    if grep -qxF "server ${TF_NANITE_NTP_SERVER} iburst" "$chrony_conf"; then
+      :
+    elif grep -q '^server ' "$chrony_conf"; then
+      awk -v srv="${TF_NANITE_NTP_SERVER} iburst" '
+        !done && /^server / { print "server " srv; done = 1; next }
+        { print }
+      ' "$chrony_conf" > "$chrony_conf.tmp"
+      mv "$chrony_conf.tmp" "$chrony_conf"
+    else
+      printf '%s\n' "server ${TF_NANITE_NTP_SERVER} iburst" >> "$chrony_conf"
+    fi
+  fi
+  case "$(boot_manager || true)" in
+    openrc)
+      _rc_update=$(tool_path rc-update || true)
+      _rc_service=$(tool_path rc-service || true)
+      if [ -n "$_rc_update" ]; then
+        "$_rc_update" add chronyd default
+      fi
+      if [ -n "$_rc_service" ]; then
+        "$_rc_service" chronyd start 2>/dev/null || true
+      fi
+      ;;
+    systemd)
+      _systemctl=$(tool_path systemctl || true)
+      if [ -n "$_systemctl" ]; then
+        "$_systemctl" enable --now chronyd.service
+      fi
+      ;;
+  esac
+  if _chronyc=$(tool_path chronyc 2>/dev/null); then
+    _attempt=0
+    while [ "$_attempt" -lt 15 ]; do
+      if "$_chronyc" makestep >/dev/null 2>&1; then
+        break
+      fi
+      _attempt=$((_attempt + 1))
+      sleep 1
+    done
+  fi
+}
 
 mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
@@ -605,6 +662,8 @@ enable_boot_autostart() {
       ;;
   esac
 }
+
+install_alpine_ntp
 
 if [ "${TF_NANITE_INSTALL_DRY_RUN:-}" = "1" ]; then
   if [ "$is_http" -eq 1 ]; then

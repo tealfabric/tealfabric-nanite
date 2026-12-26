@@ -301,6 +301,40 @@ test("install dry run plans the OpenRC boot service and does not install it", ()
   assert.equal(existsSync(join(initDir, "tealfabric-nanite")), false);
 });
 
+test("install dry run plans chrony and chronyd boot enablement on Alpine", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nanite-install-ntp-dry-"));
+  const bin = join(dir, "bin");
+  const roots = join(dir, "roots");
+  const etc = join(dir, "etc");
+  mkdirSync(bin);
+  mkdirSync(roots);
+  mkdirSync(etc, { recursive: true });
+  writeFileSync(join(roots, "alpine-release"), "3.22.0\n");
+  writeFileSync(join(etc, "repositories"), "https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n");
+  writeExe(join(bin, "podman"), "#!/bin/sh\nexit 0\n");
+  writeExe(join(bin, "rc-update"), "#!/bin/sh\nexit 0\n");
+  const result = spawnSync(
+    "sh",
+    [join(root, "install.sh"), "--image", "registry.example/tealfabric-nanite:1", "--state-dir", join(dir, "state")],
+    {
+      env: {
+        ...process.env,
+        PATH: `${bin}:/usr/bin:/bin`,
+        TF_NANITE_INSTALL_DRY_RUN: "1",
+        TF_NANITE_RUNTIME: "podman",
+        TF_NANITE_PLATFORM_URL: "wss://platform.example/api/v1/nanites/session",
+        TF_NANITE_ALPINE_RELEASE: join(roots, "alpine-release"),
+        TF_NANITE_APK_REPOS: join(etc, "repositories"),
+        TF_NANITE_BOOT_MANAGER: "openrc",
+        TF_NANITE_INIT_DIR: join(dir, "init.d")
+      }
+    }
+  );
+  assert.equal(result.status, 0, result.stderr.toString());
+  assert.match(result.stdout.toString(), /apk add chrony/);
+  assert.match(result.stdout.toString(), /rc-update add chronyd default/);
+});
+
 test("install does not replace an OpenRC service it did not create", () => {
   const dir = mkdtempSync(join(tmpdir(), "nanite-install-openrc-foreign-"));
   const bin = join(dir, "bin");
@@ -365,6 +399,56 @@ test("install enables the Docker daemon on OpenRC", () => {
   assert.equal(result.status, 0, result.stderr.toString());
   assert.equal(existsSync(join(initDir, "tealfabric-nanite")), false);
   assert.match(readFileSync(join(dir, "rc-update.log"), "utf8"), /add docker default/);
+});
+
+test("install configures chrony and enables NTP before starting Nanite on Alpine", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nanite-install-ntp-"));
+  const bin = join(dir, "bin");
+  const roots = join(dir, "roots");
+  const etc = join(dir, "etc");
+  const chronyDir = join(etc, "chrony");
+  mkdirSync(bin);
+  mkdirSync(roots);
+  mkdirSync(chronyDir, { recursive: true });
+  writeFileSync(join(roots, "alpine-release"), "3.22.0\n");
+  writeFileSync(join(etc, "repositories"), "https://dl-cdn.alpinelinux.org/alpine/v3.22/main\n");
+  writeExe(join(bin, "podman"), runtimeStub);
+  writeExe(join(bin, "apk"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$NANITE_APK_LOG"\nif [ "$1" = "add" ]; then\n  printf '%s\\n' "server old.ntp.example iburst" > '${join(chronyDir, "chrony.conf")}'\nfi\nexit 0\n`);
+  writeExe(join(bin, "rc-update"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NANITE_RC_UPDATE_LOG\"\nexit 0\n");
+  writeExe(join(bin, "rc-service"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NANITE_RC_SERVICE_LOG\"\nexit 0\n");
+  writeExe(join(bin, "chronyc"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NANITE_CHRONYC_LOG\"\nexit 0\n");
+  const result = spawnSync(
+    "/bin/sh",
+    [join(root, "install.sh"), "--image", "registry.example/tealfabric-nanite:1", "--state-dir", join(dir, "state")],
+    {
+      env: {
+        PATH: `${bin}:/usr/bin:/bin`,
+        HOME: dir,
+        TMPDIR: tmpdir(),
+        TF_NANITE_RUNTIME: "podman",
+        TF_NANITE_PLATFORM_URL: "wss://platform.example/api/v1/nanites/session",
+        TF_NANITE_NTP_SERVER: "ntp.example.test",
+        TF_NANITE_ALPINE_RELEASE: join(roots, "alpine-release"),
+        TF_NANITE_APK_REPOS: join(etc, "repositories"),
+        TF_NANITE_BOOT_MANAGER: "openrc",
+        TF_NANITE_INIT_DIR: join(dir, "init.d"),
+        TF_NANITE_CHRONY_CONF: join(chronyDir, "chrony.conf"),
+        NANITE_PODMAN_LOG: join(dir, "podman.log"),
+        NANITE_APK_LOG: join(dir, "apk.log"),
+        NANITE_RC_UPDATE_LOG: join(dir, "rc-update.log"),
+        NANITE_RC_SERVICE_LOG: join(dir, "rc-service.log"),
+        NANITE_CHRONYC_LOG: join(dir, "chronyc.log")
+      }
+    }
+  );
+  assert.equal(result.status, 0, result.stderr.toString());
+  assert.match(readFileSync(join(dir, "apk.log"), "utf8"), /add --no-cache chrony/);
+  const chrony = readFileSync(join(chronyDir, "chrony.conf"), "utf8");
+  assert.match(chrony, /server ntp\.example\.test iburst/);
+  assert.doesNotMatch(chrony, /old\.ntp\.example/);
+  assert.match(readFileSync(join(dir, "rc-update.log"), "utf8"), /add chronyd default/);
+  assert.match(readFileSync(join(dir, "rc-service.log"), "utf8"), /chronyd start/);
+  assert.match(readFileSync(join(dir, "chronyc.log"), "utf8"), /makestep/);
 });
 
 test("install enables a systemd unit that starts the Podman container on boot", () => {

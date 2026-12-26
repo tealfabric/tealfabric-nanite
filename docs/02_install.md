@@ -42,7 +42,7 @@ Local health binds `127.0.0.1` only. No inbound firewall opening is required for
 
 | Shape | Use when |
 |-------|----------|
-| **Alpine VM + container (`install.sh`)** | Fastest path. A normal Alpine VM (or any Alpine guest) runs Podman/Docker and the published image. |
+| **Alpine VM + container (`install.sh`)** | Fastest path. A normal Alpine VM (or any Alpine guest) runs Podman/Docker and the published image, with `chrony` enabled for NTP. |
 | **Alpine appliance (OpenRC package)** | A dedicated Alpine disk that runs Nanite under OpenRC and self-upgrades with weekly `apk`. |
 
 Both keep identity in `/var/lib/tealfabric-nanite`. Day-2 appliance behavior is in [Alpine appliance](08_alpine-appliance.md).
@@ -149,9 +149,10 @@ What the script does, in order:
 4. Creates `/var/lib/tealfabric-nanite` mode `0700`.
 5. Starts the container with `--restart=always`, mounts the state directory, and passes the platform URL and enrollment token for the first run.
 6. Enables boot start. Podman does not start containers on reboot: the script installs an OpenRC service (or a systemd unit) named after the container and adds it to the default runlevel. Docker keeps `--restart=always` and the script enables the Docker daemon so that policy runs after reboot.
-7. Waits for `nanite_id` in the state directory and prints it.
+7. Installs and enables `chrony` (with `chronyd` on default) before the container starts. The `chrony` configuration keeps this host’s existing server lines but pins `cdn.tealfabric.io` with `iburst`; `install.sh` also runs `chronyc makestep` to step the clock so enrollment is not rejected with `clock_skew`.
+8. Waits for `nanite_id` in the state directory and prints it.
 
-After enrollment, the bearer secret is on disk. The enrollment token is not required again. The boot service starts the container after a host reboot. `--restart=always` restarts the process if it exits while the host is up.
+After enrollment, the bearer secret is on disk. The enrollment token is not required again. The boot service starts the container after a host reboot. `--restart=always` restarts the process if it exits while the host is up. NTP runs independently of Nanite, so time correction continues even after the enrollment token’s 15-minute window has expired.
 
 The CDN must serve this repository's `install.sh` at `https://cdn.tealfabric.io/nanite/install.sh` (published by `tealfabric-nanite-ci` / `deploy-nanite.yml`). An older CDN copy that only accepts `--image` prints `NANITE_IMAGE_REF is unset` and ignores the env var — republish after merging, or pipe a local checkout: `sh ./install.sh`.
 
@@ -184,6 +185,7 @@ curl -fsSL https://cdn.tealfabric.io/nanite/install.sh | sh -s -- \
 | `--state-dir` / `TF_NANITE_STATE_DIR` | Host path for identity and bearer (default `/var/lib/tealfabric-nanite`). |
 | `--name` / `TF_NANITE_CONTAINER_NAME` | Container name (default `tealfabric-nanite`). |
 | `TF_NANITE_PLATFORM_URL` | Control-channel URL (default `wss://tealfabric.io/api/v1/nanites/session`). |
+| `TF_NANITE_NTP_SERVER` | NTP server configured for `chrony` on Alpine hosts (default `cdn.tealfabric.io`). |
 | `TF_NANITE_CDN_BASE` | CDN prefix (default `https://cdn.tealfabric.io/nanite`). |
 
 ### 4. Confirm (Path A)
